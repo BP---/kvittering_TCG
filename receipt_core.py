@@ -7,22 +7,16 @@ FastAPI web server (webapp.py).
 """
 
 import threading
-import time
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 import requests
 
 from getRandomPerson import get_random_person, check_pocketbase_connection
+from camera_manager import camera, CAMERA_AVAILABLE
+from screen_state import screen
 
-# Try to import camera and printer modules (may not be available on all systems)
-try:
-    from picamera2 import Picamera2
-    CAMERA_AVAILABLE = True
-except ImportError as e:
-    print(f"Camera module not available: {e}")
-    CAMERA_AVAILABLE = False
-
+# Try to import printer modules (may not be available on all systems)
 try:
     from escpos.printer import Usb
     PRINTER_AVAILABLE = True
@@ -49,7 +43,8 @@ PRINTER_PRODUCT_ID = 0x811e
 DEFAULT_TEXT_WIDTH = 24
 DEFAULT_IMAGE_WIDTH = 256
 
-CAPTURE_FILENAME = "capture.jpg"
+# Seconds of countdown shown on the Pi screen before the photo is taken
+PHOTO_COUNTDOWN_SECONDS = 3
 
 # Only one request may talk to the printer (and camera) at a time
 hardware_lock = threading.Lock()
@@ -98,6 +93,16 @@ def open_printer():
 
 def print_free_text(text: str) -> None:
     """Print arbitrary user-supplied text to the thermal printer."""
+    screen.show("busy", "Printing text...", text=text[:300])
+    try:
+        _print_free_text(text)
+    except Exception as e:
+        screen.show("error", str(e), hold=8)
+        raise
+    screen.show("ok", "Printed!", hold=3, text=text[:300])
+
+
+def _print_free_text(text: str) -> None:
     if not PRINTER_AVAILABLE:
         print("Printer not available - simulating print output:")
         print("=" * 40)
@@ -117,44 +122,31 @@ def print_free_text(text: str) -> None:
             raise RuntimeError(f"Printer error: {e}")
 
 
+def process_for_thermal(img, image_width: int = DEFAULT_IMAGE_WIDTH):
+    """Resize, grayscale and dither an image for the thermal printer."""
+    aspect_ratio = img.height / float(img.width)
+    new_height = int(image_width * aspect_ratio)
+    resized_img = img.resize((image_width, new_height))
+    grayscale_img = resized_img.convert('L')
+    return grayscale_img.convert('1', dither=Image.Dither.FLOYDSTEINBERG)
+
+
 def take_and_process_photo(image_width: int = DEFAULT_IMAGE_WIDTH,
-                           warmup_seconds: float = 2.0):
+                           countdown: int = PHOTO_COUNTDOWN_SECONDS):
     """
-    Capture a photo with the Pi camera and process it for thermal printing.
+    Capture a photo with the Pi camera (with a countdown on the Pi screen)
+    and process it for thermal printing.
     Returns a dithered PIL image, or None if the camera is unavailable.
     """
     if not CAMERA_AVAILABLE or not PIL_AVAILABLE:
         return None
 
-    picam2 = None
-    try:
-        print("Initializing camera...")
-        picam2 = Picamera2()
-        config = picam2.create_still_configuration()
-        picam2.configure(config)
-        picam2.start()
-        print("Camera started, waiting for auto-adjustment...")
-        time.sleep(warmup_seconds)
-        picam2.capture_file(CAPTURE_FILENAME)
-        print(f"Picture saved as {CAPTURE_FILENAME}")
-    finally:
-        if picam2 is not None:
-            try:
-                picam2.stop()
-                picam2.close()
-            except Exception as e:
-                print(f"Warning: Error during camera cleanup: {e}")
-
+    image = camera.capture_photo(
+        countdown=countdown,
+        on_tick=lambda n: screen.show("countdown", str(n)))
+    screen.show("busy", "Processing photo...")
     print(f"Processing image for thermal look (width: {image_width})...")
-    with Image.open(CAPTURE_FILENAME) as img:
-        original_width, original_height = img.size
-        aspect_ratio = original_height / float(original_width)
-        new_height = int(image_width * aspect_ratio)
-        resized_img = img.resize((image_width, new_height))
-        grayscale_img = resized_img.convert('L')
-        dithered_img = grayscale_img.convert('1', dither=Image.Dither.FLOYDSTEINBERG)
-        print("Image processing complete.")
-        return dithered_img
+    return process_for_thermal(image, image_width)
 
 
 def print_receipt(person: Dict[str, Any], image: Optional[object] = None,
@@ -284,6 +276,19 @@ def generate_receipt(testing: bool = False,
     if timestamp is None:
         timestamp = datetime.now()
 
+    try:
+        result = _generate_receipt(testing, image_width, timestamp)
+    except Exception as e:
+        screen.show("error", str(e), hold=8)
+        raise
+    screen.show("result", result["name"], hold=10,
+                rarity=result["rarity"], photo_taken=result["photo_taken"])
+    return result
+
+
+def _generate_receipt(testing: bool, image_width: int,
+                      timestamp: datetime) -> Dict[str, Any]:
+    screen.show("busy", "Drawing a card...")
     if not check_pocketbase_connection():
         raise RuntimeError("Cannot connect to PocketBase. Make sure it's running.")
 
@@ -303,6 +308,7 @@ def generate_receipt(testing: bool = False,
         else:
             print("Camera not available on this system.")
 
+        screen.show("busy", "Printing receipt...")
         print_receipt(person, processed_image, timestamp)
 
     if not testing:
