@@ -12,6 +12,9 @@ Usage:
     python webapp.py
 """
 
+from datetime import datetime
+from typing import Optional
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -27,6 +30,10 @@ class PrintTextRequest(BaseModel):
 
 class ReceiptRequest(BaseModel):
     testing: bool = False
+    # Browser's local time as ISO 8601 with UTC offset, e.g.
+    # "2026-11-30T14:05:12+01:00". The Pi has no internet, so its clock
+    # can't be trusted; the receipt uses this instead when provided.
+    client_time: Optional[datetime] = None
 
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -129,6 +136,17 @@ function setBusy(busy) {
   receiptBtn.disabled = busy;
 }
 
+// Local time as ISO 8601 with the browser's UTC offset, e.g. 2026-11-30T14:05:12+01:00
+function localIsoString(d = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  const offset = -d.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const abs = Math.abs(offset);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+         `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+         `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
 async function post(url, body) {
   setBusy(true);
   try {
@@ -161,7 +179,7 @@ printBtn.addEventListener('click', async () => {
 receiptBtn.addEventListener('click', async () => {
   setStatus('Generating receipt (taking photo + printing)...', 'busy');
   try {
-    const data = await post('/api/receipt');
+    const data = await post('/api/receipt', {client_time: localIsoString()});
     setStatus(`Receipt printed! ✓\\n${data.name} (Rarity: ${data.rarity})`, 'ok');
   } catch (e) {
     setStatus('Error: ' + e.message, 'err');
@@ -194,7 +212,8 @@ def print_text(req: PrintTextRequest):
 def generate_receipt(req: ReceiptRequest = ReceiptRequest()):
     """Run the TCG receipt flow: random person + photo + print + DB record."""
     try:
-        result = receipt_core.generate_receipt(testing=req.testing)
+        result = receipt_core.generate_receipt(testing=req.testing,
+                                               timestamp=req.client_time)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"status": "printed", **result}

@@ -4,3 +4,4 @@ people.json
 files
 /pb/*
 !/pb/pb_migrations
+__pycache__/
