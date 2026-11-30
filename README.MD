@@ -120,15 +120,43 @@ uvicorn webapp:app --host 0.0.0.0 --port 8000
 
 Then open `http://<pi-ip>:8000` in a browser on any connected laptop. The web interface lets you:
 - **Print text**: type anything into the text box and hit *Print*
-- **Generate TCG Receipt**: triggers the full receipt flow (random person + camera photo + thermal print + database record)
+- **Show camera preview**: turns on a live camera feed on the Pi's screen (and in the web page), so you can frame the photo before printing
+- **Generate TCG Receipt**: triggers the full receipt flow (random person + camera photo + thermal print + database record). A 3-2-1 countdown is shown on the Pi's screen before the photo is taken.
+
+#### Pi screen (kiosk page)
+
+The Pi's own screen shows the page at `http://localhost:8000/screen` in a fullscreen browser. It shows:
+- the live camera preview (scaled to fit any screen size)
+- what is happening: "Printing text...", the photo countdown, the card you got, errors
+- when idle, the address laptops should open
+
+To start it, run `./kiosk.sh` on the Pi desktop (`chmod +x kiosk.sh` first). It waits for the web server, then opens Chromium in kiosk mode. To start it at boot, replace your old `main.py` autostart entry with the script:
+
+```bash
+# Raspberry Pi OS Bookworm/Trixie with labwc (the default desktop): add to ~/.config/labwc/autostart
+/home/pi/kvittering_TCG/kiosk.sh &
+
+# Older Bookworm with wayfire: add to ~/.config/wayfire.ini
+# [autostart]
+# kiosk = /home/pi/kvittering_TCG/kiosk.sh
+```
+
+The web server itself (`python webapp.py`) must also be running, e.g. via a systemd service or the same autostart file.
+
+Camera settings (resolution, fps, rotating 180° if the camera is mounted upside down) are at the top of `camera_manager.py`.
 
 #### API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/` | Web interface |
+| `GET` | `/screen` | Page for the Pi's own screen (kiosk browser) |
 | `POST` | `/api/print-text` | Print arbitrary text. Body: `{"text": "..."}` |
 | `POST` | `/api/receipt` | Run the TCG receipt flow. Optional body: `{"testing": true}` skips the database save |
+| `GET` | `/api/camera` | Camera availability and whether the preview is on |
+| `POST` | `/api/camera/preview` | Turn the preview on/off. Body: `{"enabled": true}` |
+| `GET` | `/api/camera/stream` | MJPEG stream while the camera is running |
+| `GET` | `/api/screen/state` | What the Pi screen should currently show |
 | `GET` | `/api/health` | Reports printer/camera/database availability |
 
 > **Note:** The endpoints are intentionally unauthenticated — this is designed for a closed network with no public internet connection. To serve on port 80 on the Pi (so the bare IP works without a port), run uvicorn with `sudo` or via a systemd service: `uvicorn webapp:app --host 0.0.0.0 --port 80`.
