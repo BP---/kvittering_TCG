@@ -8,7 +8,7 @@ FastAPI web server (webapp.py).
 
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 import requests
@@ -157,11 +157,18 @@ def take_and_process_photo(image_width: int = DEFAULT_IMAGE_WIDTH,
         return dithered_img
 
 
-def print_receipt(person: Dict[str, Any], image: Optional[object] = None) -> None:
-    """Print the TCG receipt to the thermal printer. Caller must hold hardware_lock."""
+def print_receipt(person: Dict[str, Any], image: Optional[object] = None,
+                  timestamp: Optional[datetime] = None) -> None:
+    """
+    Print the TCG receipt to the thermal printer. Caller must hold hardware_lock.
+    `timestamp` is the time printed on the receipt; defaults to the device clock.
+    """
+    if timestamp is None:
+        timestamp = datetime.now()
+
     if not PRINTER_AVAILABLE:
         print("Printer not available - simulating print output:")
-        simulate_print_output(person, image)
+        simulate_print_output(person, image, timestamp)
         return
 
     try:
@@ -187,7 +194,7 @@ def print_receipt(person: Dict[str, Any], image: Optional[object] = None) -> Non
         printer.ln(1)
 
         # Date and time
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        current_time = timestamp.strftime("%Y-%m-%d %H:%M:%S")
         printer.set(align='center', bold=False)
         printer.text(f"Generated: {current_time}\n")
         printer.ln(2)
@@ -206,8 +213,11 @@ def print_receipt(person: Dict[str, Any], image: Optional[object] = None) -> Non
         raise RuntimeError(f"Printer error: {e}")
 
 
-def simulate_print_output(person: Dict[str, Any], image: Optional[object] = None) -> None:
+def simulate_print_output(person: Dict[str, Any], image: Optional[object] = None,
+                          timestamp: Optional[datetime] = None) -> None:
     """Simulate printer output for testing without an actual printer."""
+    if timestamp is None:
+        timestamp = datetime.now()
     print("\n" + "=" * 40)
     print("SIMULATED THERMAL PRINTER OUTPUT")
     print("=" * 40)
@@ -218,18 +228,29 @@ def simulate_print_output(person: Dict[str, Any], image: Optional[object] = None
     print()
     print(person.get('description', 'No description available'))
     print()
-    print(f"  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"  Generated: {timestamp.strftime('%Y-%m-%d %H:%M:%S')}")
     if image:
         print("    [IMAGE WOULD BE HERE]")
     print("=" * 40)
 
 
-def create_receipt_record(person: Dict[str, Any]) -> Dict[str, Any]:
+def _to_utc_iso(timestamp: Optional[datetime]) -> str:
+    """Format a timestamp as a UTC ISO 8601 string ending in 'Z'."""
+    if timestamp is None:
+        timestamp = datetime.now(timezone.utc)
+    elif timestamp.tzinfo is None:
+        # Naive datetimes are assumed to be in the device's local timezone
+        timestamp = timestamp.astimezone()
+    return timestamp.astimezone(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
+
+
+def create_receipt_record(person: Dict[str, Any],
+                          timestamp: Optional[datetime] = None) -> Dict[str, Any]:
     """Create a receipt record in the PocketBase database."""
     receipt_data = {
         "person": person.get('id'),
         "reason": "other",
-        "created": datetime.now().isoformat() + "Z",
+        "created": _to_utc_iso(timestamp),
     }
     try:
         response = requests.post(
@@ -248,12 +269,21 @@ def create_receipt_record(person: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def generate_receipt(testing: bool = False,
-                     image_width: int = DEFAULT_IMAGE_WIDTH) -> Dict[str, Any]:
+                     image_width: int = DEFAULT_IMAGE_WIDTH,
+                     timestamp: Optional[datetime] = None) -> Dict[str, Any]:
     """
     Run the full TCG receipt flow: pick a random person, take a photo,
     print the receipt, and (unless testing) save a record to the database.
+
+    `timestamp` should be the client's (browser's) local time, since the Pi
+    has no internet connection and its clock is often wrong. If omitted, the
+    device clock is used as a fallback.
+
     Returns a summary dict describing what happened.
     """
+    if timestamp is None:
+        timestamp = datetime.now()
+
     if not check_pocketbase_connection():
         raise RuntimeError("Cannot connect to PocketBase. Make sure it's running.")
 
@@ -273,10 +303,10 @@ def generate_receipt(testing: bool = False,
         else:
             print("Camera not available on this system.")
 
-        print_receipt(person, processed_image)
+        print_receipt(person, processed_image, timestamp)
 
     if not testing:
-        create_receipt_record(person)
+        create_receipt_record(person, timestamp)
 
     return {
         "name": person.get('name', 'Unknown'),
